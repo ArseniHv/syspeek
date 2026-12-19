@@ -7,6 +7,7 @@
 #include <sstream>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 
 // ── Constructor / lifecycle ───────────────────────────────────────
 
@@ -37,6 +38,8 @@ void Collector::run() {
         DiskData    dummy_disk;
         parse_network(prev_net,  dummy_net,  1.0);
         parse_disk   (prev_disk, dummy_disk, 1.0);
+        std::vector<ProcessInfo> dummy_procs;
+        parse_processes(dummy_procs, 0, 1);  // per-process CPU baseline
     }
 
     auto last_time = std::chrono::steady_clock::now();
@@ -306,10 +309,14 @@ bool Collector::parse_processes(std::vector<ProcessInfo>& out,
                                  long long total_delta,
                                  int num_cpus) {
     out.clear();
-    if (total_delta <= 0) return false;
 
     DIR* proc_dir = opendir("/proc");
     if (!proc_dir) return false;
+
+    // utime + stime in /proc/[pid]/stat is the CPU time used since the process started, so a
+    // process's CPU% is the growth of that number since the previous sample, not the number itself.
+    // Every sample's totals are kept per PID for the next one; PIDs that disappeared are dropped.
+    std::unordered_map<int, long long> curr_proc_ticks;
 
     struct dirent* entry;
     while ((entry = readdir(proc_dir)) != nullptr) {
@@ -322,34 +329,28 @@ bool Collector::parse_processes(std::vector<ProcessInfo>& out,
         std::string stat_line;
         std::getline(stat_f, stat_line);
 
-        auto paren_open  = stat_line.find('(');
-        auto paren_close = stat_line.rfind(')');
-        if (paren_open  == std::string::npos ||
-            paren_close == std::string::npos) continue;
+        ProcStat st;
+        if (!parse_proc_stat_line(stat_line, st)) continue;
+        curr_proc_ticks[st.pid] = st.ticks;
 
-        std::string name = stat_line.substr(
-            paren_open + 1, paren_close - paren_open - 1);
-
-        std::istringstream ss(stat_line.substr(paren_close + 2));
-        std::vector<std::string> fields;
-        std::string field;
-        while (ss >> field) fields.push_back(field);
-
-        // Fields (after state): ppid(1) pgrp(2) ... utime(11) stime(12)
-        if (fields.size() < 13) continue;
-
-        long long utime = std::stoll(fields[11]);
-        long long stime = std::stoll(fields[12]);
-        double cpu_pct  =
-            (double)(utime + stime) / total_delta * 100.0 * num_cpus;
+        long long tick_delta = 0;
+        auto prev = prev_proc_ticks_.find(st.pid);
+        if (prev != prev_proc_ticks_.end()) {
+            tick_delta = st.ticks - prev->second;
+        } else if (have_proc_baseline_) {
+            tick_delta = st.ticks;  // started since the last sample: all its CPU time is new
+        }
 
         ProcessInfo p;
-        p.pid     = std::stoi(dname);
-        p.name    = name;
-        p.cpu_pct = std::max(0.0, std::min(cpu_pct, 100.0 * num_cpus));
+        p.pid     = st.pid;
+        p.name    = st.name;
+        p.cpu_pct = process_cpu_pct(tick_delta, total_delta, num_cpus);
         out.push_back(p);
     }
     closedir(proc_dir);
+
+    prev_proc_ticks_    = std::move(curr_proc_ticks);
+    have_proc_baseline_ = true;
 
     std::sort(out.begin(), out.end(),
               [](const ProcessInfo& a, const ProcessInfo& b) {

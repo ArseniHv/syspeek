@@ -113,6 +113,40 @@ void test_parse_netdev_logic() {
 
 // ── main ──────────────────────────────────────────────────────────
 
+
+// ── /proc/[pid]/stat and per-process CPU% ────────────────────────
+
+void test_parse_proc_stat_line() {
+    ProcStat st;
+    assert(parse_proc_stat_line(
+        "1234 (bash) S 1 1234 1234 34816 1234 4194304 100 0 0 0 250 50 0 0 20 0 1 0 100 0 0", st));
+    assert(st.pid == 1234 && st.name == "bash" && st.ticks == 300);
+
+    // Names may contain spaces and ')'; fields are read after the last ')'.
+    assert(parse_proc_stat_line(
+        "77 (Web Content (x)) R 1 77 77 0 -1 0 0 0 0 0 9 1 0 0 20 0 1 0 5 0 0", st));
+    assert(st.pid == 77 && st.name == "Web Content (x)" && st.ticks == 10);
+
+    assert(!parse_proc_stat_line("", st));
+    assert(!parse_proc_stat_line("12 (short) S 1 2", st));
+    std::cout << "  PASS  test_parse_proc_stat_line\n";
+}
+
+void test_process_cpu_pct() {
+    // 4 CPUs, 1 s at 100 ticks/s: 400 ticks across all CPUs.
+    // A process that used 100 ticks in that second used one full core: 100%.
+    assert(process_cpu_pct(100, 400, 4) == 100.0);
+    assert(process_cpu_pct(50, 400, 4) == 50.0);
+    // A process with 90 000 ticks of lifetime CPU but none during the interval is idle: 0%,
+    // not the 100%+ that dividing lifetime ticks by the interval used to show.
+    assert(process_cpu_pct(90000 - 90000, 400, 4) == 0.0);
+    // Capped at all cores; no interval or a negative delta (PID reuse) gives 0.
+    assert(process_cpu_pct(5000, 400, 4) == 400.0);
+    assert(process_cpu_pct(10, 0, 4) == 0.0);
+    assert(process_cpu_pct(-5, 400, 4) == 0.0);
+    std::cout << "  PASS  test_process_cpu_pct\n";
+}
+
 int main() {
     std::cout << "Running parser tests...\n";
     test_trim();
@@ -121,6 +155,8 @@ int main() {
     test_parse_meminfo_logic();
     test_cpu_delta_logic();
     test_parse_netdev_logic();
+    test_parse_proc_stat_line();
+    test_process_cpu_pct();
     std::cout << "\nAll tests passed.\n";
     return 0;
 }
