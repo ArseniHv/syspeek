@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 struct CpuRawTicks {
@@ -76,4 +77,8 @@ private:
     std::thread       thread_;
     std::atomic<bool> running_{false};
     int               refresh_ms_;
+
+    // utime + stime per PID from the previous sample, for per-process CPU% deltas.
+    std::unordered_map<int, long long> prev_proc_ticks_;
+    bool                               have_proc_baseline_ = false;
 };
